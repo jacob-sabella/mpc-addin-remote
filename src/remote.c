@@ -418,6 +418,12 @@ static void handle(int fd)
         char e[200];
         if (buttons_dial(delta, e, sizeof e)) { reply_text(fd, "409 Conflict", e); return; }
         reply_text(fd, "200 OK", "ok");
+    } else if (!strcmp(path, "/cc")) {   // an absolute surface controller (a fader): n=32&v=64[&ch=1]
+        int n = query_int(q, "n", -1, -1, 127), v = query_int(q, "v", -1, -1, 127);
+        if (n < 0 || v < 0) { reply_text(fd, "400 Bad Request", "n and v are needed (0 to 127)"); return; }
+        char e[200];
+        if (buttons_cc(n, v, query_int(q, "ch", 1, 1, 16), e, sizeof e)) { reply_text(fd, "409 Conflict", e); return; }
+        reply_text(fd, "200 OK", "ok");
     } else if (!strcmp(path, "/learn")) {   // waits for a press on the device, up to 30 s: the page shows a countdown
         char name[48] = "", e[200], msg[260];
         const char *nq = q ? strstr(q, "name=") : NULL;
