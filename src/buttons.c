@@ -409,15 +409,10 @@ int buttons_turn(const char *name, int steps, char *err, size_t en)
     if (!steps || steps > 64 || steps < -64) { snprintf(err, en, "steps is 1 to 64 clockwise, or -1 to -64 counter-clockwise."); return -1; }
     if (resolve(name, &b, &c, &p, err, en)) return -1;
     if (!b.cc) { snprintf(err, en, "%s is a button, not a knob: use press_button.", b.name); return -1; }
-    // One relative controller carries the whole turn, as a fast hand turn does (value 1..63 clockwise,
-    // 127..65 counter-clockwise; Akai's controller map: delta = v <= 64 ? v : v - 128). Sending one
-    // click at a time with a pause made fast turns lag behind.
-    int left = steps;
-    while (left) {
-        int chunk = left > 63 ? 63 : left < -63 ? -63 : left;
-        uint8_t m[3] = { (uint8_t)(0xB0 | (b.channel - 1)), (uint8_t)b.note, (uint8_t)(chunk > 0 ? chunk : 128 + chunk) };
+    uint8_t m[3] = { (uint8_t)(0xB0 | (b.channel - 1)), (uint8_t)b.note, (uint8_t)(steps > 0 ? 1 : 127) };
+    for (int i = 0, n = steps > 0 ? steps : -steps; i < n; i++) {
         if (send_btn(c, p, m)) { snprintf(err, en, "Sending to MPC failed: %s.", c < 0 ? "its button input is busy or closed" : midi_error()); return -1; }
-        left -= chunk;
+        sleep_ms(8);   // the hardware's own clicks are spaced like this; the input queue holds 64
     }
     return 0;
 }
