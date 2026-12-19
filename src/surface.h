@@ -20,6 +20,13 @@ int surface_send(const uint8_t m[3]);
 // the log is now; surface_tap_next(&pos, m) hands over the message at pos and moves on, 0 when there is none yet
 // (-1 and pos jumps to the oldest one kept when the reader fell more than the log's size behind).
 unsigned long surface_tap_pos(void);
+// The lights MPC last wrote to the surface, as JSON: {"serial":n,"model":m,"input_messages":t,
+// "cc":{"<ch 1-16>:<cc>":v,...},"rgb":{"<id>":[r,g,b],...}} (7-bit values). -1 if out is too small.
+#define SURFACE_RGB_MAX 128
+int surface_leds_json(char *out, size_t n);
+// The Force's 8 Q-Link displays as JSON: {"serial":n,"width":128,"height":32,"pages":["<hex>",...]}: per display 4 pages x
+// 128 column bytes (bit 0 = the page's top row), 1024 hex digits. -1 if out is too small.
+int surface_oleds_json(char *out, size_t n);
 int surface_tap_next(unsigned long *pos, uint8_t m[3]);
 // What happened, a sentence for the user ("" when MPC hasn't opened its button input since the addin loaded).
 const char *surface_status(void);

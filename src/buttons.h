@@ -33,6 +33,8 @@ int buttons_press(const char *name, int hold_ms, char *err, size_t en);
 // Turn a knob (a profile entry NAME=ccN): |steps| relative-encoder clicks, clockwise for steps > 0 (controller value 1),
 // counter-clockwise for steps < 0 (127). 0 on success, else err says why.
 int buttons_turn(const char *name, int steps, char *err, size_t en);
+// An absolute controller set to value 0-127 (one controller message), e.g. a crossfader.
+int buttons_value(const char *name, int value, char *err, size_t en);
 // Hold a button down (down = 1) or let it go (0), for a page that holds it (SHIFT while tapping the screen). A button
 // held is released by itself 4 s after its last "down", so a page that goes away can't leave one stuck.
 int buttons_set(const char *name, int down, char *err, size_t en);

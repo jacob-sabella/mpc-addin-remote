@@ -50,6 +50,7 @@ static struct {
     ssize_t (*read)(snd_rawmidi_t *, void *, size_t);
     int (*close)(snd_rawmidi_t *);
     int (*poll)(struct pollfd *, nfds_t, int);
+    ssize_t (*write)(snd_rawmidi_t *, const void *, size_t);
 } R;
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 
@@ -77,6 +78,7 @@ static void load(void)
     *(void **)&R.read = next_sym("snd_rawmidi_read");
     *(void **)&R.close = next_sym("snd_rawmidi_close");
     *(void **)&R.poll = next_sym("poll");
+    *(void **)&R.write = next_sym("snd_rawmidi_write");
 }
 
 #define QMAX 64
@@ -285,4 +287,145 @@ __attribute__((visibility("default"))) int __poll_chk(struct pollfd *fds, nfds_t
 {
     (void)len;
     return poll(fds, nfds, timeout);
+}
+
+// ---- what MPC lights on the surface ----
+// MPC writes the surface's lights itself: button LEDs as controllers (Bn cc value) and pad / step colours as
+// F0 47 7F <model> 65 <len hi> <len lo> (<id> <r> <g> <b>)... F7 (7-bit colours). The addin keeps the last value of
+// each, so a remote can show them; nothing is changed on the way out.
+static pthread_mutex_t lmtx = PTHREAD_MUTEX_INITIALIZER;
+static int16_t led_cc[16][128];                // -1: never written
+static int16_t led_rgb[SURFACE_RGB_MAX][3];
+static int led_model = -1, led_init;
+static unsigned long led_serial;
+#define LP 4
+static struct { snd_rawmidi_t *h; uint8_t st, d[2]; int have, need; uint8_t sx[1200]; int sxn, insx; } lp[LP];
+// The Force's 8 Q-Link displays (128 x 32, 1 bit): per display, 4 pages of 8 rows x 128 columns, one byte per column
+// of a page (bit 0 = top row), as MPC draws them with F0 47 7F 40 0B <len hi> <len lo> <disp> <page0> <page1> <x0> <x1>
+// <bytes packed 7 bits each, MSB first> F7 (full frames and partial regions).
+#define OLEDS 8
+static uint8_t oled[OLEDS][4][128];
+static unsigned long oled_serial;
+
+static void oled_sysex_locked(const uint8_t *m, int n)
+{
+    int d = m[7], p0 = m[8], p1 = m[9], x0 = m[10], x1 = m[11];
+    if (d >= OLEDS || p0 > p1 || p1 > 3 || x0 > x1 || x1 > 127) return;
+    int w = x1 - x0 + 1, nb = (p1 - p0 + 1) * w, packed = n - 13;   // F0 .. header (12) .. data .. F7
+    if (packed < (nb * 8 + 6) / 7) return;
+    for (int i = 0; i < nb; i++) {
+        uint8_t v = 0;
+        for (int b = 0; b < 8; b++) {
+            int bit = i * 8 + b;
+            v = (uint8_t)(v << 1) | ((m[12 + bit / 7] >> (6 - bit % 7)) & 1);
+        }
+        oled[d][p0 + i / w][x0 + i % w] = v;
+    }
+    oled_serial++;
+}
+
+static void led_sysex_locked(const uint8_t *m, int n)
+{
+    // m = F0 .. F7
+    if (n >= 13 && m[1] == 0x47 && m[2] == 0x7F && m[4] == 0x0B) { oled_sysex_locked(m, n); return; }
+    if (n < 12 || m[1] != 0x47 || m[2] != 0x7F || m[4] != 0x65) return;
+    led_model = m[3];
+    int len = (m[5] << 7) | m[6];
+    if (7 + len > n - 1) len = n - 8;
+    for (int i = 7; i + 3 < 7 + len; i += 4) {
+        int id = m[i];
+        if (id < SURFACE_RGB_MAX) {
+            led_rgb[id][0] = m[i + 1]; led_rgb[id][1] = m[i + 2]; led_rgb[id][2] = m[i + 3];
+            led_serial++;
+        }
+    }
+}
+
+static void led_feed(snd_rawmidi_t *h, const uint8_t *b, size_t n)
+{
+    pthread_mutex_lock(&lmtx);
+    if (!led_init) {
+        for (int c = 0; c < 16; c++) for (int k = 0; k < 128; k++) led_cc[c][k] = -1;
+        for (int k = 0; k < SURFACE_RGB_MAX; k++) led_rgb[k][0] = led_rgb[k][1] = led_rgb[k][2] = -1;
+        led_init = 1;
+    }
+    int s = -1;
+    for (int i = 0; i < LP && s < 0; i++) if (lp[i].h == h) s = i;
+    for (int i = 0; i < LP && s < 0; i++) if (!lp[i].h) { s = i; lp[i].h = h; }
+    if (s < 0) { s = (int)((uintptr_t)h % LP); memset(&lp[s], 0, sizeof lp[s]); lp[s].h = h; }
+    for (size_t i = 0; i < n; i++) {
+        uint8_t c = b[i];
+        if (c >= 0xF8) continue;
+        if (c == 0xF0) { lp[s].insx = 1; lp[s].sxn = 0; lp[s].st = 0; }
+        if (lp[s].insx) {
+            if (lp[s].sxn < (int)sizeof lp[s].sx) lp[s].sx[lp[s].sxn++] = c;
+            if (c == 0xF7) { lp[s].insx = 0; led_sysex_locked(lp[s].sx, lp[s].sxn); }
+            continue;
+        }
+        if (c & 0x80) { lp[s].st = c < 0xF0 ? c : 0; lp[s].have = 0; lp[s].need = (c & 0xF0) == 0xC0 || (c & 0xF0) == 0xD0 ? 1 : 2; continue; }
+        if (!lp[s].st) continue;
+        lp[s].d[lp[s].have++] = c;
+        if (lp[s].have == lp[s].need) {
+            if ((lp[s].st & 0xF0) == 0xB0 && led_cc[lp[s].st & 15][lp[s].d[0]] != lp[s].d[1]) {
+                led_cc[lp[s].st & 15][lp[s].d[0]] = lp[s].d[1];
+                led_serial++;
+            }
+            lp[s].have = 0;
+        }
+    }
+    pthread_mutex_unlock(&lmtx);
+}
+
+__attribute__((visibility("default"))) ssize_t snd_rawmidi_write(snd_rawmidi_t *h, const void *buffer, size_t size)
+{
+    pthread_once(&once, load);
+    if (!R.write) return -ENOSYS;
+    ssize_t r = R.write(h, buffer, size);
+    if (r > 0) led_feed(h, buffer, (size_t)r);
+    return r;
+}
+
+int surface_leds_json(char *out, size_t n)
+{
+    size_t k = 0;
+#define PUT(...) do { int w_ = snprintf(out + k, k < n ? n - k : 0, __VA_ARGS__); if (w_ > 0) k += (size_t)w_; } while (0)
+    pthread_mutex_lock(&lmtx);
+    pthread_mutex_lock(&mtx);
+    unsigned long taps = tap_total;
+    pthread_mutex_unlock(&mtx);
+    PUT("{\"serial\":%lu,\"model\":%d,\"input_messages\":%lu,\"cc\":{", led_serial, led_model, taps);
+    int first = 1;
+    for (int c = 0; led_init && c < 16; c++)
+        for (int x = 0; x < 128; x++)
+            if (led_cc[c][x] >= 0) { PUT("%s\"%d:%d\":%d", first ? "" : ",", c + 1, x, led_cc[c][x]); first = 0; }
+    PUT("},\"rgb\":{");
+    first = 1;
+    for (int i = 0; led_init && i < SURFACE_RGB_MAX; i++)
+        if (led_rgb[i][0] >= 0) {
+            PUT("%s\"%d\":[%d,%d,%d]", first ? "" : ",", i, led_rgb[i][0], led_rgb[i][1], led_rgb[i][2]);
+            first = 0;
+        }
+    PUT("}}");
+    pthread_mutex_unlock(&lmtx);
+#undef PUT
+    return k < n ? (int)k : -1;
+}
+
+int surface_oleds_json(char *out, size_t n)
+{
+    static const char hx[] = "0123456789abcdef";
+    size_t need = 64 + OLEDS * (4 * 128 * 2 + 3);
+    if (n < need) return -1;
+    pthread_mutex_lock(&lmtx);
+    size_t k = (size_t)snprintf(out, n, "{\"serial\":%lu,\"width\":128,\"height\":32,\"pages\":[", oled_serial);
+    for (int d = 0; d < OLEDS; d++) {
+        out[k++] = d ? ',' : ' ';
+        out[k++] = '"';
+        for (int p = 0; p < 4; p++)
+            for (int x = 0; x < 128; x++) { out[k++] = hx[oled[d][p][x] >> 4]; out[k++] = hx[oled[d][p][x] & 15]; }
+        out[k++] = '"';
+    }
+    k += (size_t)snprintf(out + k, n - k, "]}");
+    pthread_mutex_unlock(&lmtx);
+    return (int)k;
 }

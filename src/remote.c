@@ -353,6 +353,18 @@ static void handle(int fd)
         reply(fd, "200 OK", "text/html; charset=utf-8", PAGE, sizeof PAGE - 1);
     } else if (!strcmp(path, "/info")) {
         serve_info(fd);
+    } else if (!strcmp(path, "/oleds")) {   // the Force's Q-Link displays as MPC last drew them (src/surface.c)
+        char *ob = malloc(16384);
+        int n = ob ? surface_oleds_json(ob, 16384) : -1;
+        if (n < 0) reply_text(fd, "500 Internal Server Error", "no room for the displays");
+        else reply(fd, "200 OK", "application/json", ob, (size_t)n);
+        free(ob);
+    } else if (!strcmp(path, "/leds")) {   // the lights MPC last wrote to the control surface (src/surface.c)
+        char *lb = malloc(32768);   // one per request: requests are served on several threads
+        int n = lb ? surface_leds_json(lb, 32768) : -1;
+        if (n < 0) reply_text(fd, "500 Internal Server Error", "no room for the lights");
+        else reply(fd, "200 OK", "application/json", lb, (size_t)n);
+        free(lb);
     } else if (!strcmp(path, "/screen.png") || !strcmp(path, "/screen")) {
         serve_screen(fd, query_int(q, "half", 0, 0, 1) ? 2 : 1);
     } else if (!strcmp(path, "/stream")) {
@@ -395,6 +407,20 @@ static void handle(int fd)
         }
         if (!name[0]) { reply_text(fd, "400 Bad Request", "name is needed"); return; }
         if (buttons_turn(name, query_int(q, "steps", 1, -64, 64), e, sizeof e)) { reply_text(fd, "409 Conflict", e); return; }
+        reply_text(fd, "200 OK", "ok");
+    } else if (!strcmp(path, "/set")) {   // an absolute controller: name=CROSSFADER&value=64
+        char name[48] = "", e[200];
+        const char *nq = q ? strstr(q, "name=") : NULL;
+        if (nq) {
+            nq += 5;
+            size_t k = 0;
+            while (*nq && *nq != '&' && k < sizeof name - 1) name[k++] = *nq++;
+            name[k] = 0;
+        }
+        if (!name[0]) { reply_text(fd, "400 Bad Request", "name is needed"); return; }
+        int v = query_int(q, "value", -1, -1, 127);
+        if (v < 0) { reply_text(fd, "400 Bad Request", "value 0-127 is needed"); return; }
+        if (buttons_value(name, v, e, sizeof e)) { reply_text(fd, "409 Conflict", e); return; }
         reply_text(fd, "200 OK", "ok");
     } else if (!strcmp(path, "/button")) {
         char name[48] = "", e[200];

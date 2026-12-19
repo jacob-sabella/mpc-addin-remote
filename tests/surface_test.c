@@ -11,6 +11,7 @@ typedef struct _snd_rawmidi snd_rawmidi_t;
 int snd_rawmidi_open(snd_rawmidi_t **, snd_rawmidi_t **, const char *, int);
 ssize_t snd_rawmidi_read(snd_rawmidi_t *, void *, size_t);
 int snd_rawmidi_close(snd_rawmidi_t *);
+ssize_t snd_rawmidi_write(snd_rawmidi_t *, const void *, size_t);
 int snd_rawmidi_poll_descriptors(snd_rawmidi_t *, struct pollfd *, unsigned int);
 void fake_hw_write(const void *, size_t);
 
@@ -101,5 +102,38 @@ int main(void)
     snd_rawmidi_close(pub);
 
     printf(fails ? "surface: %d FAILED\n" : "surface: all passed\n", fails);
+    // lights MPC writes: button LED controllers and pad / step colour sysex (two ids in one message, split writes)
+    {
+        snd_rawmidi_t *lh = (snd_rawmidi_t *)&fails;   // any handle: the write hook only keys its parser on it
+        const unsigned char cc[] = { 0xB0, 49, 3, 86, 1 };                     // SHIFT bright, then running status
+        const unsigned char px1[] = { 0xF0, 0x47, 0x7F, 0x58, 0x65, 0x00, 0x08, 4, 127, 0 };
+        const unsigned char px2[] = { 0, 64, 0, 10, 20, 0xF7 };
+        CHECK(snd_rawmidi_write(lh, cc, sizeof cc) == (ssize_t)sizeof cc);
+        CHECK(snd_rawmidi_write(lh, px1, sizeof px1) == (ssize_t)sizeof px1);
+        CHECK(snd_rawmidi_write(lh, px2, sizeof px2) == (ssize_t)sizeof px2);
+        char js[4096];
+        CHECK(surface_leds_json(js, sizeof js) > 0);
+        CHECK(strstr(js, "\"1:49\":3") && strstr(js, "\"1:86\":1"));
+        CHECK(strstr(js, "\"model\":88") && strstr(js, "\"4\":[127,0,0]") && strstr(js, "\"64\":[0,10,20]"));
+        CHECK(surface_leds_json(js, 8) == -1);
+    }
+    // a Force Q-Link display write: region page 1, columns 2-4 = 0x81 0x7E 0xFF (encoded as floled.c does)
+    {
+        snd_rawmidi_t *lh = (snd_rawmidi_t *)&fails;
+        const unsigned char cols[3] = { 0x81, 0x7E, 0xFF };
+        unsigned char m[40] = { 0xF0, 0x47, 0x7F, 0x40, 0x0B, 0, 0, 3, 1, 1, 2, 4 };
+        int nb = 3, packed = (nb * 8 + 6) / 7;
+        m[6] = (unsigned char)(5 + packed);
+        for (int bit = 0; bit < nb * 8; bit++)
+            if ((cols[bit >> 3] >> (7 - (bit & 7))) & 1) m[12 + bit / 7] |= (unsigned char)(1 << (6 - bit % 7));
+        m[12 + packed] = 0xF7;
+        CHECK(snd_rawmidi_write(lh, m, (size_t)(13 + packed)) == 13 + packed);
+        static char oj[16384];
+        CHECK(surface_oleds_json(oj, sizeof oj) > 0);
+        // each display = a separator, a quote, 1024 hex digits, a quote; page 1 column 2 is byte 130 -> hex 260
+        const char *pg = strstr(oj, "\"pages\":[");
+        CHECK(pg && !strncmp(pg + 9 + 3 * 1027 + 2 + 260, "817eff", 6));
+        CHECK(surface_oleds_json(oj, 100) == -1);
+    }
     return fails != 0;
 }
