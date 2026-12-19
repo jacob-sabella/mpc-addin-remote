@@ -353,6 +353,23 @@ static void handle(int fd)
         reply(fd, "200 OK", "text/html; charset=utf-8", PAGE, sizeof PAGE - 1);
     } else if (!strcmp(path, "/info")) {
         serve_info(fd);
+    } else if (!strcmp(path, "/input")) {   // what the hardware sent MPC since ?since=<pos> (src/surface.c tap)
+        char ib[8192];
+        unsigned long pos = 0;
+        const char *sq = q ? strstr(q, "since=") : NULL;
+        int have_since = sq && sscanf(sq + 6, "%lu", &pos) == 1;
+        if (!have_since) pos = surface_tap_pos();
+        size_t k = 0;
+        int lost = 0, first = 1;
+        uint8_t m[3];
+        k += (size_t)snprintf(ib + k, sizeof ib - k, "{\"events\":[");
+        for (int r; k + 24 < sizeof ib && (r = surface_tap_next(&pos, m)) != 0; ) {
+            if (r < 0) { lost = 1; continue; }
+            k += (size_t)snprintf(ib + k, sizeof ib - k, "%s[%u,%u,%u]", first ? "" : ",", m[0], m[1], m[2]);
+            first = 0;
+        }
+        k += (size_t)snprintf(ib + k, sizeof ib - k, "],\"pos\":%lu,\"lost\":%s}", pos, lost ? "true" : "false");
+        reply(fd, "200 OK", "application/json", ib, k);
     } else if (!strcmp(path, "/oleds")) {   // the Force's Q-Link displays as MPC last drew them (src/surface.c)
         char *ob = malloc(16384);
         int n = ob ? surface_oleds_json(ob, 16384) : -1;

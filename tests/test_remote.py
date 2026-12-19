@@ -131,6 +131,21 @@ def run(exe, full):
         info = json.loads(get(base + "/info")[2])
         check(info["capture_ms"] >= 0 and info["encode_ms"] >= 0, "timings reported")
 
+        # panel state routes answer even with no control surface attached
+        st, ct, body = get(base + "/leds")
+        leds = json.loads(body)
+        check(st == 200 and leds["model"] == -1 and leds["cc"] == {} and leds["rgb"] == {}, f"/leds empty {leds}")
+        st, ct, body = get(base + "/oleds")
+        ol = json.loads(body)
+        check(st == 200 and len(ol["pages"]) == 8 and all(len(p.strip()) == 1024 for p in ol["pages"]), "/oleds: 8 blank displays")
+        st, ct, body = get(base + "/input")
+        inp = json.loads(body)
+        check(st == 200 and inp["events"] == [] and inp["lost"] is False, f"/input empty {inp}")
+        st, ct, body = get(base + "/input?since=%d" % inp["pos"])
+        check(st == 200 and json.loads(body)["events"] == [], "/input since pos: nothing new")
+        st, ct, body = get(base + "/set?name=CROSSFADER")
+        check(st == 400, "/set without a value is refused")
+
         # touch: a tap lands on the scanout point under the upright one, then lifts
         before = len(events(touchpath)) if os.path.exists(touchpath) else 0
         st, _, body = get(base + "/tap?x=16&y=30&hold=20")
