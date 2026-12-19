@@ -66,12 +66,20 @@ static int private_targets(int *cs, int *ps, int max)
     return n;
 }
 
+static long long now_ms(void);
 static int send_btn(int c, int p, const uint8_t *m)
 {
     if (c < 0 && surface_active()) return surface_send(m);   // MPC's own button input, through the addin (src/surface.c)
     if (inject_fd >= 0 && c < 0)
         return write(inject_fd, m, 3) == 3 ? 0 : -1;
-    int cs[8], ps[8], n = private_targets(cs, ps, 8), ok = 0, sent_main = 0;
+    // Knobs, the dial and the crossfader (controllers) go to MPC's input only, as they did when Q-Links worked.
+    // Buttons, pads and Q-Link touches (notes) go wherever the panel's own notes go.
+    if ((m[0] & 0xE0) != 0x80) return midi_send_to(c, p, m);
+    static int cs[8], ps[8], n = -1;
+    static long long when;
+    long long t = now_ms();
+    if (n < 0 || t - when > 3000) { n = private_targets(cs, ps, 8); when = t; }   // the port list, read at most every 3 s
+    int ok = 0, sent_main = 0;
     for (int i = 0; i < n; i++) {
         if (!midi_send_to(cs[i], ps[i], m)) ok = 1;
         if (cs[i] == c && ps[i] == p) sent_main = 1;
@@ -401,10 +409,15 @@ int buttons_turn(const char *name, int steps, char *err, size_t en)
     if (!steps || steps > 64 || steps < -64) { snprintf(err, en, "steps is 1 to 64 clockwise, or -1 to -64 counter-clockwise."); return -1; }
     if (resolve(name, &b, &c, &p, err, en)) return -1;
     if (!b.cc) { snprintf(err, en, "%s is a button, not a knob: use press_button.", b.name); return -1; }
-    uint8_t m[3] = { (uint8_t)(0xB0 | (b.channel - 1)), (uint8_t)b.note, (uint8_t)(steps > 0 ? 1 : 127) };
-    for (int i = 0, n = steps > 0 ? steps : -steps; i < n; i++) {
+    // One relative controller carries the whole turn, as a fast hand turn does (value 1..63 clockwise,
+    // 127..65 counter-clockwise; Akai's controller map: delta = v <= 64 ? v : v - 128). Sending one
+    // click at a time with a pause made fast turns lag behind.
+    int left = steps;
+    while (left) {
+        int chunk = left > 63 ? 63 : left < -63 ? -63 : left;
+        uint8_t m[3] = { (uint8_t)(0xB0 | (b.channel - 1)), (uint8_t)b.note, (uint8_t)(chunk > 0 ? chunk : 128 + chunk) };
         if (send_btn(c, p, m)) { snprintf(err, en, "Sending to MPC failed: %s.", c < 0 ? "its button input is busy or closed" : midi_error()); return -1; }
-        sleep_ms(8);   // the hardware's own clicks are spaced like this; the input queue holds 64
+        left -= chunk;
     }
     return 0;
 }
