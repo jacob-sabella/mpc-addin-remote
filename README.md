@@ -40,9 +40,16 @@ answer defaults to no, and reinstalls keep whatever the settings file says.
 | `GET /down?x=&y=`, `/move?x=&y=`, `/up` | a drag |
 | `GET /buttons` | JSON list of the hardware buttons this device can press |
 | `GET /button?name=[&hold=ms]` | press a hardware button (down, hold 10 to 4000 ms, default 120, up) |
+| `GET /set?name=&value=` | send an absolute controller value 0 to 127 (e.g. the Force's crossfader, `CROSSFADER=cc32 1` in the profile) |
+| `GET /leds` | JSON: the lights MPC last wrote to the control surface: button LED controllers (`"<channel>:<cc>": value`) and pad/step colours by id (`"<id>": [r, g, b]`, 7-bit), the surface model byte, and how many hardware input messages the addin has seen |
+| `GET /input[?since=pos]` | JSON: the messages the hardware sent MPC (presses, turns) since `pos`, oldest first, as `[status, data1, data2]`, the new `pos`, and whether older ones were lost (the log keeps the last 128). Without `since` it returns the current position |
+| `GET /oleds` | JSON: the Force's 8 Q-Link displays as MPC last drew them, 128 x 32 each: 4 pages x 128 column bytes (bit 0 = the page's top row) as hex |
 | `GET /info` | JSON: screen size and pixel format, capture state, the touch device, rotations, the last frame's capture and encode times |
 
 Coordinates are screen pixels (`/info` gives the size).
+
+`/leds` and `/oleds` come from a pass-through hook on `snd_rawmidi_write` (src/surface.c): nothing MPC sends is
+changed. They let a remote mirror the panel on devices without usbmon (the MPC Live III's kernel has none).
 
 ## MCP (for AI models)
 

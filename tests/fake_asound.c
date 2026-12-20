@@ -26,6 +26,7 @@ int snd_rawmidi_open(snd_rawmidi_t **in, snd_rawmidi_t **out, const char *name, 
     return 0;
 }
 ssize_t snd_rawmidi_read(snd_rawmidi_t *h, void *b, size_t n) { return read(h->fd, b, n); }
+ssize_t snd_rawmidi_write(snd_rawmidi_t *h, const void *b, size_t n) { (void)h; (void)b; return (ssize_t)n; }   // lights: accepted
 int snd_rawmidi_close(snd_rawmidi_t *h) { close(h->fd); free(h); fake_closes++; return 0; }
 size_t snd_rawmidi_info_sizeof(void) { return sizeof(snd_rawmidi_info_t); }
 int snd_rawmidi_info(snd_rawmidi_t *h, snd_rawmidi_info_t *i) { strcpy(i->sub, h->sub); return 0; }

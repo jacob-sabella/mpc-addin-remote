@@ -345,6 +345,19 @@ int buttons_turn(const char *name, int steps, char *err, size_t en)
     return 0;
 }
 
+// An absolute controller (the Force's crossfader, CC 32): sends value 0-127 once.
+int buttons_value(const char *name, int value, char *err, size_t en)
+{
+    struct button b;
+    int c, p;
+    if (value < 0 || value > 127) { snprintf(err, en, "value is 0 to 127."); return -1; }
+    if (resolve(name, &b, &c, &p, err, en)) return -1;
+    if (!b.cc) { snprintf(err, en, "%s is a button, not a controller: use press_button.", b.name); return -1; }
+    uint8_t m[3] = { (uint8_t)(0xB0 | (b.channel - 1)), (uint8_t)b.note, (uint8_t)value };
+    if (send_btn(c, p, m)) { snprintf(err, en, "Sending to MPC failed: %s.", c < 0 ? "its button input is busy or closed" : midi_error()); return -1; }
+    return 0;
+}
+
 // Rewrite the profile file with name=note ch, replacing a line with the same name.
 static int save(const char *norm, int note, int ch)
 {
