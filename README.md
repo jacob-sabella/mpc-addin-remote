@@ -44,7 +44,7 @@ answer defaults to no, and reinstalls keep whatever the settings file says.
 | `GET /leds` | JSON: the lights MPC last wrote to the control surface: button LED controllers (`"<channel>:<cc>": value`) and pad/step colours by id (`"<id>": [r, g, b]`, 7-bit), the surface model byte, and how many hardware input messages the addin has seen |
 | `GET /input[?since=pos]` | JSON: the messages the hardware sent MPC (presses, turns) since `pos`, oldest first, as `[status, data1, data2]`, the new `pos`, and whether older ones were lost (the log keeps the last 128). Without `since` it returns the current position |
 | `GET /oleds` | JSON: the Force's 8 Q-Link displays as MPC last drew them, 128 x 32 each: 4 pages x 128 column bytes (bit 0 = the page's top row) as hex |
-| `GET /info` | JSON: screen size and pixel format, capture state, the touch device, rotations, the last frame's capture and encode times |
+| `GET /info` | JSON: screen size and pixel format, capture state, the touch device, rotations, the last frame's capture and encode times, and `max_fps`, the cap `/stream` holds `fps` to |
 
 Coordinates are screen pixels (`/info` gives the size).
 
@@ -139,13 +139,13 @@ An addin shares MPC's process, so it is written so that it can't hurt MPC:
 | `touch_device` | auto | or `/dev/input/eventN` |
 | `screen_rotate` | auto | the clockwise turn that shows the scanout upright: auto (portrait turns 90), 0, 90, 180, 270 |
 | `touch_rotate` | 0 | how the touch panel sits against the scanout: 0, 90, 180 or 270 |
-| `max_fps` | 10 | stream frame cap (1 to 60) |
+| `max_fps` | 10 | stream frame cap (1 to 60). `/stream` lowers a higher `fps` to it, and `/info` reports it. The default is low to keep the addin's CPU use down beside MPC. For a faster picture, set 30 and ask for `/stream?half=1&fps=30`: half resolution costs much less per frame |
 | `max_clients` | 6 | connections at once |
 | `nice` | 10 | the addin threads' nice value (0 to 19) |
 | `mcp` | 1 | 0 turns the MCP endpoint (`/mcp`) off |
 | `mcp_files` | /media,/sdcard,/data/mpc-addins | the folders MCP's file tools may read, comma-separated absolute paths (at most 8), or `none` |
 
-Settings are read when MPC starts.
+Settings are read when MPC starts, so a change needs an MPC restart.
 
 ## Install
 
@@ -179,17 +179,12 @@ that, the addin has to be added to its list by hand.
 
 **HAKAI** starts MPC through `/usr/bin/az01-launch-MPC`, which sets its own `LD_PRELOAD` (`hakai_driver.so`,
 `customBufferSizeMPC.so`, `$CURSOR_SO`) and so drops the service's entry: the page answers "connection reset" and the
-tunnel says `connect failed: Connection refused`. Until the installer handles HAKAI, copy the launcher to `/data`, add
-the addin's `.so` to its `LD_PRELOAD` after `$CURSOR_SO`, and point the service at the copy with a drop-in (for
-example `/etc/systemd/system/acvs.service.d/99-hakai-addins.conf`, then `systemctl daemon-reload` and restart MPC):
-
-```
-[Service]
-ExecStart=
-ExecStart=/data/mpc-addins/az01-launch-MPC-addins
-```
-
-Reinstalling HAKAI replaces its launcher, so check the copy still matches it after an update.
+tunnel says `connect failed: Connection refused`. The installer handles this: when that launcher sets `LD_PRELOAD`, it
+also adds the `.so` to the end of the launcher's list (remounting the root writable for a moment and keeping
+`az01-launch-MPC.bak-mpc-addins`), and the uninstaller takes it out again. Stock firmware's launcher has no such line and
+is left alone. Updating HAKAI replaces its launcher, so run `install.sh` again afterwards. If the installer warns that it
+couldn't edit the launcher, add `/data/mpc-addins/remote/mpc_remote_addin.so` to its `LD_PRELOAD` after `$CURSOR_SO`
+yourself (`mount -o remount,rw /` first, `mount -o remount,ro /` after), then restart MPC.
 
 ### Trying it without restarting MPC
 

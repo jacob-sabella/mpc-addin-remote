@@ -120,7 +120,7 @@ def run(exe, full):
         info = json.loads(body)
         check(st == 200 and info["width"] == UW and info["height"] == UH and info["format"] == "XR24"
               and info["capture"] == "ok" and info["png"] is True and info["screen_rotate"] == -1
-              and info["touch_rotate"] == 0, f"/info {info}")
+              and info["touch_rotate"] == 0 and info["max_fps"] == 20, f"/info {info}")
 
         st, ct, body = get(base + "/screen.png")
         w, h, px = png_decode(body)
