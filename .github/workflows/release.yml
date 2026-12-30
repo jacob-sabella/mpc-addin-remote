@@ -17,12 +17,12 @@ on:
 
 jobs:
   addin:
-    uses: open-mpc/mpc-vst-plugins/.github/workflows/addin-release.yml@dbe1f2b08eef98213611bd9ff6d9e9437d350d95
+    uses: open-mpc/mpc-vst-plugins/.github/workflows/addin-release.yml@087e87d53cbc7e8530b515ab7685c1a52ca1ef5d
     permissions: { contents: write }
     with:
       tag: remote-addin-v${{ inputs.version }}
       version: ${{ inputs.version }}
-      tools_ref: dbe1f2b08eef98213611bd9ff6d9e9437d350d95
+      tools_ref: 087e87d53cbc7e8530b515ab7685c1a52ca1ef5d
       package_dir: build
       build: ./build.sh
       package_dir_aarch64: build/aarch64

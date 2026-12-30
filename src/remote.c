@@ -119,9 +119,10 @@ static void serve_info(int fd)
     int n = snprintf(b, sizeof b,
                      "{\"version\":\"%s\",\"width\":%d,\"height\":%d,\"format\":\"%s\",\"capture\":\"%s\","
                      "\"touch\":\"%s\",\"screen_rotate\":%d,\"touch_rotate\":%d,\"png\":%s,"
-                     "\"capture_ms\":%d,\"encode_ms\":%d}",
+                     "\"capture_ms\":%d,\"encode_ms\":%d,\"max_fps\":%d}",
                      REMOTE_VERSION, w, h, cap_format(), r ? cap_error(r) : "ok", touch_device(), C.screen_rotate,
-                     C.touch_rotate, png_init() ? "false" : "true", cap_last_ms(), atomic_load(&encode_ms));
+                     C.touch_rotate, png_init() ? "false" : "true", cap_last_ms(), atomic_load(&encode_ms),
+                     C.max_fps);
     reply(fd, "200 OK", "application/json", b, (size_t)n);
 }
 
