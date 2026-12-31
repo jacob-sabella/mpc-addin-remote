@@ -27,12 +27,65 @@ static int try_inject(void)
     return -1;
 }
 
+// MPC's panel input as a sequencer port: MPC's own "Virtual RawMIDI" port (a user client) where it has one,
+// otherwise any port of that name. On a Force running MockbaMod the port belongs to a kernel client (the virtual
+// raw MIDI card MockbaMod puts between the panel and MPC); controls sent there reach MPC like the panel's own.
+static int find_panel_input(int *c, int *p, char *label, size_t ln)
+{
+    if (!midi_find_port(NULL, "Virtual RawMIDI", 1, c, p, label, ln)) return 0;
+    return midi_find_port(NULL, "Virtual RawMIDI", 0, c, p, label, ln);
+}
+
+// Every port the panel's own Private port is connected to, read from /proc/asound/seq/clients: MPC's panel input and
+// anything else listening to the panel (on a Force with MockbaMod, its "Says Do not touch privates!!" listener, which
+// reacts to each press and feeds MPC itself). Measured on a Force 2026-12-19: a hand press of NAVIGATE reaches both,
+// a press sent only to MPC's input does not open NAVIGATE. So a press is delivered where the panel delivers it.
+static int private_targets(int *cs, int *ps, int max)
+{
+    FILE *f = fopen("/proc/asound/seq/clients", "re");
+    if (!f) return 0;
+    char line[512];
+    int in_private = 0, n = 0, me = midi_client();
+    while (fgets(line, sizeof line, f)) {
+        if (strstr(line, "Port ") == line + 2 || !strncmp(line, "Client ", 7)) in_private = strstr(line, "Port ") && strstr(line, "Akai Pro Force Private");
+        else if (in_private && strstr(line, "Connecting To:")) {
+            char *q = strchr(line, ':') + 1;
+            while (q && *q && n < max) {
+                int c, pt, used = 0;
+                while (*q == ' ' || *q == ',') q++;
+                if (sscanf(q, "%d:%d%n", &c, &pt, &used) != 2) break;
+                if (c != me) { cs[n] = c; ps[n] = pt; n++; }
+                q += used;
+                char *br = strchr(q, '['); char *cm = strchr(q, ',');
+                if (br && (!cm || br < cm)) { q = strchr(br, ']'); if (q) q++; }
+            }
+            in_private = 0;
+        }
+    }
+    fclose(f);
+    return n;
+}
+
+static long long now_ms(void);
 static int send_btn(int c, int p, const uint8_t *m)
 {
     if (c < 0 && surface_active()) return surface_send(m);   // MPC's own button input, through the addin (src/surface.c)
     if (inject_fd >= 0 && c < 0)
         return write(inject_fd, m, 3) == 3 ? 0 : -1;
-    return midi_send_to(c, p, m);
+    // Knobs, the dial and the crossfader (controllers) go to MPC's input only, as they did when Q-Links worked.
+    // Buttons, pads and Q-Link touches (notes) go wherever the panel's own notes go.
+    if ((m[0] & 0xE0) != 0x80) return midi_send_to(c, p, m);
+    static int cs[8], ps[8], n = -1;
+    static long long when;
+    long long t = now_ms();
+    if (n < 0 || t - when > 3000) { n = private_targets(cs, ps, 8); when = t; }   // the port list, read at most every 3 s
+    int ok = 0, sent_main = 0;
+    for (int i = 0; i < n; i++) {
+        if (!midi_send_to(cs[i], ps[i], m)) ok = 1;
+        if (cs[i] == c && ps[i] == p) sent_main = 1;
+    }
+    if (!sent_main && c >= 0) return midi_send_to(c, p, m) && !ok ? -1 : 0;
+    return n && ok ? 0 : -1;
 }
 
 // The Akai Force: its buttons are MIDI notes on channel 1 (measured on a Force: press = velocity 127,
@@ -169,7 +222,7 @@ static int load_locked(struct button *t, int max)
     if (surface_active()) {
         snprintf(status, sizeof status, "%s %d built-in, %d learned (%s).", surface_status(), builtin, n - builtin,
                  file[0] ? file : "no profile file");
-    } else if (midi_find_port(NULL, "Virtual RawMIDI", 1, &c, &p, label, sizeof label)) {
+    } else if (find_panel_input(&c, &p, label, sizeof label)) {
         if (!try_inject())
             snprintf(status, sizeof status, "Sent to %s. %d built-in, %d learned (%s).", inject_path, builtin, n - builtin,
                      file[0] ? file : "no profile file");
@@ -226,7 +279,7 @@ static void *watchdog(void *arg)
         pthread_mutex_lock(&hmtx);
         for (int i = 0; i < HOLDS; i++)
             if (held[i].on && now_ms() > held[i].until) {
-                uint8_t off[3] = { (uint8_t)(0x90 | (held[i].ch - 1)), (uint8_t)held[i].note, 0 };
+                uint8_t off[3] = { (uint8_t)(0x90 | (held[i].ch - 1)), (uint8_t)held[i].note, 0 };   // as the panel: note on, velocity 0
                 send_btn(held[i].c, held[i].p, off);
                 held[i].on = 0;
             }
@@ -263,7 +316,7 @@ static int resolve(const char *name, struct button *out, int *c, int *p, char *e
     int i = find(t, n, norm);
     if (i < 0) { snprintf(err, en, "No button called %s. %s", norm, n ? "list_buttons shows them." : buttons_status()); return -1; }
     if (surface_active()) *c = *p = -1;
-    else if (midi_find_port(NULL, "Virtual RawMIDI", 1, c, p, NULL, 0)) {
+    else if (find_panel_input(c, p, NULL, 0)) {
         if (try_inject()) { snprintf(err, en, "%s", buttons_status()); return -1; }
         *c = -1; *p = -1;
     }
@@ -306,7 +359,7 @@ int buttons_press(const char *name, int hold_ms, char *err, size_t en)
     if (resolve(name, &b, &c, &p, err, en)) return -1;
     if (b.cc) { snprintf(err, en, "%s is a knob: turn it with turn_knob.", b.name); return -1; }
     uint8_t on[3] = { (uint8_t)(0x90 | (b.channel - 1)), (uint8_t)b.note, 127 };
-    uint8_t off[3] = { on[0], on[1], 0 };   // the hardware releases with a note on of velocity 0
+    uint8_t off[3] = { on[0], on[1], 0 };   // measured on a Force 2026-12-19: the panel releases with 90 nn 00
     if (send_btn(c, p, on)) { snprintf(err, en, "Sending to MPC failed: %s.", midi_error()); return -1; }
     sleep_ms(hold_ms);
     send_btn(c, p, off);
@@ -317,7 +370,7 @@ int buttons_dial(int delta, char *err, size_t en)
 {
     int c, p;
     if (surface_active()) c = p = -1;
-    else if (midi_find_port(NULL, "Virtual RawMIDI", 1, &c, &p, NULL, 0)) {
+    else if (find_panel_input(&c, &p, NULL, 0)) {
         if (try_inject()) { snprintf(err, en, "%s", buttons_status()); return -1; }
         c = -1; p = -1;
     }
@@ -327,6 +380,25 @@ int buttons_dial(int delta, char *err, size_t en)
     uint8_t val = delta > 0 ? (uint8_t)steps : (uint8_t)(128 - steps);
     uint8_t m[3] = { 0xB0, 0x64, val };
     if (send_btn(c, p, m)) { snprintf(err, en, "Sending dial CC failed: %s.", midi_error()); return -1; }
+    return 0;
+}
+
+// An absolute controller of the control surface (the Force's crossfader is CC 0x20, 0 to 127), sent as the hardware
+// sends it: one control change on the surface's channel.
+int buttons_cc(int cc, int value, int channel, char *err, size_t en)
+{
+    int c, p;
+    if (cc < 0 || cc > 127 || value < 0 || value > 127 || channel < 1 || channel > 16) {
+        snprintf(err, en, "n and v are 0 to 127, ch is 1 to 16.");
+        return -1;
+    }
+    if (surface_active()) c = p = -1;
+    else if (find_panel_input(&c, &p, NULL, 0)) {
+        if (try_inject()) { snprintf(err, en, "%s", buttons_status()); return -1; }
+        c = -1; p = -1;
+    }
+    uint8_t m[3] = { (uint8_t)(0xB0 | (channel - 1)), (uint8_t)cc, (uint8_t)value };
+    if (send_btn(c, p, m)) { snprintf(err, en, "Sending the controller failed: %s.", midi_error()); return -1; }
     return 0;
 }
 

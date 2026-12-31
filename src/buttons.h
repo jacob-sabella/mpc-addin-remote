@@ -42,6 +42,9 @@ int buttons_set(const char *name, int down, char *err, size_t en);
 int buttons_learn(const char *name, int timeout_ms, int *note, int *channel, char *err, size_t en);
 // Turn the data dial by delta steps (positive = clockwise/right, negative = counter-clockwise/left). 0 on success.
 int buttons_dial(int delta, char *err, size_t en);
+// An absolute controller of the control surface (a fader: the Force's crossfader is CC 0x20): cc and value 0..127,
+// channel 1..16. 0 on success, -1 with err.
+int buttons_cc(int cc, int value, int channel, char *err, size_t en);
 
 
 // One channel message heard on the device's own buttons (a note, a controller, a bend ...): the profile's name for it when it has one ("" otherwise).
