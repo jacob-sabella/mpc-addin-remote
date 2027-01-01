@@ -4,8 +4,12 @@
 #include "../src/surface.h"
 #include <poll.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/types.h>
+#include <sys/un.h>
+#include <unistd.h>
 
 typedef struct _snd_rawmidi snd_rawmidi_t;
 int snd_rawmidi_open(snd_rawmidi_t **, snd_rawmidi_t **, const char *, int);
@@ -134,6 +138,36 @@ int main(void)
         const char *pg = strstr(oj, "\"pages\":[");
         CHECK(pg && !strncmp(pg + 9 + 3 * 1027 + 2 + 260, "817eff", 6));
         CHECK(surface_oleds_json(oj, 100) == -1);
+    }
+    // the Plugin Manager's page is up (its <dir>/open is fresh): the wheel and its press go to its socket, a button that
+    // changes MPC's screen takes the page down and reaches MPC, everything else reaches MPC as before
+    {
+        char dir[] = "/tmp/surface_pm_XXXXXX", gate[64], got[32];
+        CHECK(mkdtemp(dir) && !setenv("OMM_PAGE_DIR", dir, 1));
+        snprintf(gate, sizeof gate, "%s/open", dir);
+        struct sockaddr_un a = { .sun_family = AF_UNIX };
+        snprintf(a.sun_path, sizeof a.sun_path, "%s/input.sock", dir);
+        int s = socket(AF_UNIX, SOCK_DGRAM, 0);
+        CHECK(!bind(s, (struct sockaddr *)&a, sizeof a));
+        snd_rawmidi_t *pi;
+        CHECK(snd_rawmidi_open(&pi, NULL, "hw:1,0,1", 0) == 0 && surface_active());
+        const unsigned char back2[3] = { 0xB0, 100, 126 }, wp[3] = { 0x90, 111, 127 }, wr[3] = { 0x90, 111, 0 };
+        const unsigned char menu[3] = { 0x90, 123, 127 };
+        ssize_t n;
+        CHECK(surface_send(back2) == 0 && mpc_read(pi, b, sizeof b, 1000) == 3 && !memcmp(b, back2, 3));   // no page: as before
+        FILE *f = fopen(gate, "w"); CHECK(f != NULL); if (f) fclose(f);
+        CHECK(surface_send(back2) == 0 && (n = recv(s, got, sizeof got, MSG_DONTWAIT)) == 8 && !memcmp(got, "wheel -2", 8));
+        CHECK(surface_send(wp) == 0 && (n = recv(s, got, sizeof got, MSG_DONTWAIT)) == 5 && !memcmp(got, "press", 5));
+        CHECK(surface_send(wr) == 0 && recv(s, got, sizeof got, MSG_DONTWAIT) < 0);
+        CHECK(mpc_read(pi, b, sizeof b, 50) == 0);                                  // MPC saw none of it
+        CHECK(surface_send(play) == 0 && mpc_read(pi, b, sizeof b, 1000) == 3 && !memcmp(b, play, 3) && !access(gate, F_OK));
+        CHECK(surface_send(menu) == 0 && mpc_read(pi, b, sizeof b, 1000) == 3 && !memcmp(b, menu, 3) && access(gate, F_OK));
+        f = fopen(gate, "w"); if (f) fclose(f);
+        close(s); unlink(a.sun_path);                                               // nobody listens: MPC gets the wheel
+        CHECK(surface_send(back2) == 0 && mpc_read(pi, b, sizeof b, 1000) == 3 && !memcmp(b, back2, 3));
+        snd_rawmidi_close(pi);
+        unlink(gate); rmdir(dir);
+        unsetenv("OMM_PAGE_DIR");
     }
     return fails != 0;
 }
