@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "surface.h"
+#include "manager_page.h"
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -146,6 +147,7 @@ int surface_send(const uint8_t m[3])
 {
     pthread_mutex_lock(&mtx);
     int r = -1;
+    if (atomic_load(&priv_in) && manager_takes(m)) { pthread_mutex_unlock(&mtx); return 0; }
     if (atomic_load(&priv_in) && qcount < QMAX) {
         memcpy(q[(qhead + qcount) % QMAX], m, 3);
         qcount++;
